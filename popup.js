@@ -11,6 +11,15 @@ const totalLinkLabel = document.getElementById('totalLinkLabel');
 const progressBarFill = document.getElementById('progressBarFill');
 const exportCsvBtn = document.getElementById('exportCsvBtn');
 
+// Crawl options
+const maxPagesEl = document.getElementById('maxPages');
+const maxTimeEl = document.getElementById('maxTime');
+const crawlStrategyEl = document.getElementById('crawlStrategy');
+const skipImagesEl = document.getElementById('skipImages');
+const skipCssEl = document.getElementById('skipCss');
+const skipJsEl = document.getElementById('skipJs');
+const skipExternalEl = document.getElementById('skipExternal');
+
 // Local live state for progressive updates
 const liveEmails = new Set();
 const liveVisitedUrls = new Set();
@@ -166,13 +175,31 @@ async function startCrawl() {
   renderList(emailListEl, Array.from(liveEmails).sort());
   emailCountEl.textContent = String(liveEmails.size);
 
-  setStatus('Crawling up to 500 pages or 5 minutes…');
+  // Get crawl options
+  const maxPages = maxPagesEl.value;
+  const maxTime = maxTimeEl.value;
+  const crawlStrategy = crawlStrategyEl.value;
+  const skipImages = skipImagesEl.checked;
+  const skipCss = skipCssEl.checked;
+  const skipJs = skipJsEl.checked;
+  const skipExternal = skipExternalEl.checked;
+
+  setStatus(`Crawling up to ${maxPages} pages or ${maxTime} minutes…`);
 
   chrome.runtime.sendMessage(
     {
       type: 'START_CRAWL',
       startUrl: tab.url,
-      initialLinks
+      initialLinks,
+      maxPages: parseInt(maxPages),
+      maxTimeMinutes: parseInt(maxTime),
+      crawlStrategy,
+      skipTypes: {
+        images: skipImages,
+        css: skipCss,
+        js: skipJs,
+        external: skipExternal
+      }
     },
     (response) => {
       if (!response) {

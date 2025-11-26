@@ -11,7 +11,7 @@
       padding: 12px;
       background: #0b1020;
       color: #f5f5f5;
-      width: 380px;
+      width: 420px;
       box-sizing: border-box;
     }
 
@@ -132,6 +132,54 @@
     Web Email Extractor
     <span class="chip">Recursive Crawler</span>
   </h1>
+
+  <div class="section" style="margin-top: 0; border-top: none; padding-top: 0;">
+    <div class="section-title" style="margin-bottom: 8px;">Crawl Options</div>
+    
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+      <div>
+        <label style="font-size: 11px; color: #9ca3af; display: block; margin-bottom: 2px;">Max Pages</label>
+        <input type="number" id="maxPages" value="1000" min="1" max="5000" style="width: 100%; padding: 4px 6px; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 4px; background: rgba(15, 23, 42, 0.85); color: #f5f5f5; font-size: 11px;">
+      </div>
+      
+      <div>
+        <label style="font-size: 11px; color: #9ca3af; display: block; margin-bottom: 2px;">Max Time (min)</label>
+        <input type="number" id="maxTime" value="10" min="1" max="60" style="width: 100%; padding: 4px 6px; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 4px; background: rgba(15, 23, 42, 0.85); color: #f5f5f5; font-size: 11px;">
+      </div>
+    </div>
+    
+    <div style="margin-bottom: 8px;">
+      <label style="font-size: 11px; color: #9ca3af; display: block; margin-bottom: 2px;">Crawl Strategy</label>
+      <select id="crawlStrategy" style="width: 100%; padding: 4px 6px; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 4px; background: rgba(15, 23, 42, 0.85); color: #f5f5f5; font-size: 11px;">
+        <option value="breadth-first">Breadth First (BFS)</option>
+        <option value="depth-first">Depth First (DFS)</option>
+        <option value="same-domain-only">Same Domain Only</option>
+      </select>
+    </div>
+    
+    <div style="margin-bottom: 8px;">
+      <label style="font-size: 11px; color: #9ca3af; display: block; margin-bottom: 2px;">Skip Types</label>
+      <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+        <label style="font-size: 10px; display: flex; align-items: center; gap: 2px;">
+          <input type="checkbox" id="skipImages" checked>
+          <span>Images</span>
+        </label>
+        <label style="font-size: 10px; display: flex; align-items: center; gap: 2px;">
+          <input type="checkbox" id="skipCss">
+          <span>CSS</span>
+        </label>
+        <label style="font-size: 10px; display: flex; align-items: center; gap: 2px;">
+          <input type="checkbox" id="skipJs">
+          <span>JS</span>
+        </label>
+        <label style="font-size: 10px; display: flex; align-items: center; gap: 2px;">
+          <input type="checkbox" id="skipExternal">
+          <span>External Links</span>
+        </label>
+      </div>
+    </div>
+  </div>
+
   <button id="startBtn">
     <span>Start from this page</span>
   </button>

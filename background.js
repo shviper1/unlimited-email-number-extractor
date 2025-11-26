@@ -77,7 +77,7 @@ function isSameDomain(url1, url2) {
  * keeps all HTTP/HTTPS URLs (even if they look like downloads).
  * Only returns links from the same domain as baseUrl.
  */
-function extractLinksFromHtml(html, baseUrl) {
+function extractLinksFromHtml(html, baseUrl, skipTypes = {}) {
     const urls = [];
     // Multiple regex patterns to catch different href formats
     const patterns = [
@@ -104,6 +104,17 @@ function extractLinksFromHtml(html, baseUrl) {
                 trimmed.startsWith('tel:') ||
                 trimmed === '#'
             ) {
+                continue;
+            }
+
+            // Skip based on file extensions if configured
+            if (skipTypes.images && /\.(jpg|jpeg|png|gif|bmp|webp|svg|ico)$/i.test(trimmed)) {
+                continue;
+            }
+            if (skipTypes.css && /\.(css)$/i.test(trimmed)) {
+                continue;
+            }
+            if (skipTypes.js && /\.(js)$/i.test(trimmed)) {
                 continue;
             }
 
@@ -176,7 +187,13 @@ const MAX_DEPTH = Infinity; // Use Infinity to keep traversing same-domain links
 /**
  * Core crawl loop using BFS up to MAX_DEPTH levels deep within the same domain.
  */
-async function crawl(startUrl, initialLinks = []) {
+async function crawl(startUrl, initialLinks = [], options = {}) {
+    const {
+        maxPages = 1000,
+        maxTimeMinutes = 10,
+        crawlStrategy = 'breadth-first',
+        skipTypes = {}
+    } = options;
     isCrawling = true;
     crawlStartTime = Date.now();
     visitedUrls = new Set();
@@ -185,6 +202,11 @@ async function crawl(startUrl, initialLinks = []) {
     pageDetails = new Map();
 
     const queue = [];
+    const maxDurationMs = maxTimeMinutes * 60 * 1000;
+
+    // Use stack for depth-first, queue for breadth-first
+    const useStack = crawlStrategy === 'depth-first';
+    const container = useStack ? [] : queue; // stack operations: push/pop vs queue: push/shift
 
     const normalizeSameDomain = (targetUrl, baseUrl = startUrl) => {
         if (typeof targetUrl !== 'string') return null;
@@ -201,8 +223,12 @@ async function crawl(startUrl, initialLinks = []) {
     const enqueue = (normalizedUrl, depth, parentUrl) => {
         if (!normalizedUrl) return false;
         if (depth > MAX_DEPTH) return false;
-        queue.push({ url: normalizedUrl, depth, parentUrl });
+        container.push({ url: normalizedUrl, depth, parentUrl });
         return true;
+    };
+
+    const dequeue = () => {
+        return useStack ? container.pop() : container.shift();
     };
 
     const startNormalized = normalizeSameDomain(startUrl, startUrl);
@@ -222,18 +248,18 @@ async function crawl(startUrl, initialLinks = []) {
         }
     }
 
-    console.log(`Starting crawl with queue size: ${queue.length}`);
+    console.log(`Starting crawl with container size: ${container.length}`);
 
-    while (queue.length > 0 && isCrawling) {
+    while (container.length > 0 && isCrawling) {
         const now = Date.now();
-        if (now - crawlStartTime > MAX_DURATION_MS) {
+        if (now - crawlStartTime > maxDurationMs) {
             break; // runtime limit
         }
-        if (visitedUrls.size >= MAX_PAGES) {
+        if (visitedUrls.size >= maxPages) {
             break; // page limit
         }
 
-        const node = queue.shift();
+        const node = dequeue();
         if (!node) continue;
         const { url, depth, parentUrl } = node;
         if (visitedUrls.has(url)) {
@@ -255,7 +281,7 @@ async function crawl(startUrl, initialLinks = []) {
         let childLinks = [];
         const childLinkSet = new Set();
 
-        const extractedLinks = extractLinksFromHtml(text, url);
+        const extractedLinks = extractLinksFromHtml(text, url, skipTypes);
 
         for (const link of extractedLinks) {
             const normalizedLink = normalizeSameDomain(link, url);
@@ -308,7 +334,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             return true;
         }
 
-        const { startUrl, initialLinks } = message;
+        const {
+            startUrl,
+            initialLinks,
+            maxPages = 1000,
+            maxTimeMinutes = 10,
+            crawlStrategy = 'breadth-first',
+            skipTypes = {}
+        } = message;
         if (!startUrl || !/^https?:\/\//i.test(startUrl)) {
             sendResponse({ status: 'error', error: 'Invalid start URL' });
             return true;
@@ -316,7 +349,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         (async () => {
             try {
-                const result = await crawl(startUrl, initialLinks || []);
+                const result = await crawl(startUrl, initialLinks || [], {
+                    maxPages,
+                    maxTimeMinutes,
+                    crawlStrategy,
+                    skipTypes
+                });
                 sendResponse({ status: 'done', ...result });
             } catch (e) {
                 sendResponse({ status: 'error', error: String(e) });
@@ -329,5 +367,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     return false;
 });
-
 
