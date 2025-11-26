@@ -3,8 +3,10 @@
 const startBtn = document.getElementById('startBtn');
 const statusEl = document.getElementById('status');
 const emailListEl = document.getElementById('emailList');
+const phoneListEl = document.getElementById('phoneList');
 const urlListEl = document.getElementById('urlList');
 const emailCountEl = document.getElementById('emailCount');
+const phoneCountEl = document.getElementById('phoneCount');
 const urlCountEl = document.getElementById('urlCount');
 const visitedCountLabel = document.getElementById('visitedCountLabel');
 const totalLinkLabel = document.getElementById('totalLinkLabel');
@@ -19,11 +21,15 @@ const skipImagesEl = document.getElementById('skipImages');
 const skipCssEl = document.getElementById('skipCss');
 const skipJsEl = document.getElementById('skipJs');
 const skipExternalEl = document.getElementById('skipExternal');
+const skipPatternsEl = document.getElementById('skipPatterns');
 
 // Local live state for progressive updates
 const liveEmails = new Set();
+const livePhones = new Set();
+const liveEmailSources = new Map(); // email -> Set of source URLs
+const livePhoneSources = new Map(); // phone -> Set of source URLs
 const liveVisitedUrls = new Set();
-const livePageDetails = new Map(); // Map<url, {emailCount, linkCount, parentUrl, level}>
+const livePageDetails = new Map(); // Map<url, {emails: [], phones: [], linkCount, parentUrl, level}>
 
 function setStatus(text) {
   statusEl.textContent = text;
@@ -114,7 +120,7 @@ function renderPageDetails(container, pageDetailsMap) {
     statsDiv.style.fontSize = '9px';
     statsDiv.style.color = '#9ca3af';
     statsDiv.style.marginTop = '2px';
-    statsDiv.textContent = `📧 ${details.emailCount} emails • 🔗 ${details.linkCount} links`;
+    statsDiv.textContent = `📧 ${details.emailCount || 0} emails • 📞 ${details.phoneCount || 0} phones • 🔗 ${details.linkCount || 0} links`;
 
     // Show parent if exists
     if (details.parentUrl) {
@@ -150,11 +156,14 @@ async function startCrawl() {
 
   // Reset live state and UI
   liveEmails.clear();
+  livePhones.clear();
   liveVisitedUrls.clear();
   livePageDetails.clear();
   renderList(emailListEl, []);
+  renderList(phoneListEl, []);
   renderPageDetails(urlListEl, new Map());
   emailCountEl.textContent = '0';
+  phoneCountEl.textContent = '0';
   urlCountEl.textContent = '0';
   updateProgress(0, 0);
 
@@ -165,15 +174,40 @@ async function startCrawl() {
     return;
   }
 
-  // Optional: get initial emails from the current DOM before the crawler starts.
+  // Optional: get initial emails and phones from the current DOM before the crawler starts.
   const currentPageData = await getCurrentPageData(tab.id);
   const initialEmails = currentPageData.emails || [];
+  const initialPhones = currentPageData.phones || [];
   const initialLinks = currentPageData.links || [];
+
   for (const e of initialEmails) {
     liveEmails.add(e);
+    if (!liveEmailSources.has(e)) liveEmailSources.set(e, new Set());
+    liveEmailSources.get(e).add(tab.url);
   }
+  for (const p of initialPhones) {
+    livePhones.add(p);
+    if (!livePhoneSources.has(p)) livePhoneSources.set(p, new Set());
+    livePhoneSources.get(p).add(tab.url);
+  }
+
+  // Add initial page to livePageDetails
+  livePageDetails.set(tab.url, {
+    emails: initialEmails,
+    phones: initialPhones,
+    emailCount: initialEmails.length,
+    phoneCount: initialPhones.length,
+    linkCount: initialLinks.length,
+    parentUrl: null,
+    level: 1
+  });
+
+  liveVisitedUrls.add(tab.url);
+  renderPageDetails(urlListEl, livePageDetails);
   renderList(emailListEl, Array.from(liveEmails).sort());
+  renderList(phoneListEl, Array.from(livePhones).sort());
   emailCountEl.textContent = String(liveEmails.size);
+  phoneCountEl.textContent = String(livePhones.size);
 
   // Get crawl options
   const maxPages = maxPagesEl.value;
@@ -183,6 +217,7 @@ async function startCrawl() {
   const skipCss = skipCssEl.checked;
   const skipJs = skipJsEl.checked;
   const skipExternal = skipExternalEl.checked;
+  const skipPatterns = skipPatternsEl.value.split('\n').map(p => p.trim()).filter(p => p);
 
   setStatus(`Crawling up to ${maxPages} pages or ${maxTime} minutes…`);
 
@@ -199,7 +234,8 @@ async function startCrawl() {
         css: skipCss,
         js: skipJs,
         external: skipExternal
-      }
+      },
+      skipPatterns
     },
     (response) => {
       if (!response) {
@@ -222,14 +258,17 @@ async function startCrawl() {
 
       if (response.status === 'done') {
         const emailsSet = new Set([...(response.emails || []), ...initialEmails]);
+        const phonesSet = new Set([...(response.phones || []), ...initialPhones]);
         const emails = Array.from(emailsSet).sort();
+        const phones = Array.from(phonesSet).sort();
         const visited = response.visited || [];
         const pageDetailsArray = response.pageDetails || [];
 
         // Update page details map
         for (const pd of pageDetailsArray) {
           livePageDetails.set(pd.url, {
-            emailCount: pd.emailCount,
+            emails: pd.emails || [],
+            phones: pd.phones || [],
             linkCount: pd.linkCount,
             parentUrl: pd.parentUrl,
             level: pd.level || 1
@@ -237,9 +276,11 @@ async function startCrawl() {
         }
 
         emailCountEl.textContent = String(emails.length);
+        phoneCountEl.textContent = String(phones.length);
         urlCountEl.textContent = String(visited.length);
 
         renderList(emailListEl, emails);
+        renderList(phoneListEl, phones);
         renderPageDetails(urlListEl, livePageDetails);
 
         updateProgress(visited.length, visited.length);
@@ -258,9 +299,7 @@ async function startCrawl() {
 // Listen for live crawl progress from background
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.type === 'CRAWL_PROGRESS') {
-    const { currentUrl, visitedCount, totalDiscovered, newEmails, totalEmails, linksFound, parentUrl, pageDetails } = message;
-
-    if (currentUrl) {
+    const { currentUrl, visitedCount, totalDiscovered, newEmails, newPhones, totalEmails, totalPhones, linksFound, parentUrl, pageDetails } = message; if (currentUrl) {
       liveVisitedUrls.add(currentUrl);
       urlCountEl.textContent = String(liveVisitedUrls.size);
 
@@ -268,8 +307,11 @@ chrome.runtime.onMessage.addListener((message) => {
       if (pageDetails && Array.isArray(pageDetails)) {
         for (const pd of pageDetails) {
           livePageDetails.set(pd.url, {
-            emailCount: pd.emailCount,
-            linkCount: pd.linkCount,
+            emails: pd.emails || [],
+            phones: pd.phones || [],
+            emailCount: pd.emailCount || 0,
+            phoneCount: pd.phoneCount || 0,
+            linkCount: pd.linkCount || 0,
             parentUrl: pd.parentUrl,
             level: pd.level || 1
           });
@@ -299,6 +341,22 @@ chrome.runtime.onMessage.addListener((message) => {
       emailCountEl.textContent = String(totalEmails);
     }
 
+    if (Array.isArray(newPhones)) {
+      let changed = false;
+      for (const phone of newPhones) {
+        if (!livePhones.has(phone)) {
+          livePhones.add(phone);
+          changed = true;
+        }
+      }
+      if (changed) {
+        phoneCountEl.textContent = String(livePhones.size);
+        renderList(phoneListEl, Array.from(livePhones).sort());
+      }
+    } else if (typeof totalPhones === 'number') {
+      phoneCountEl.textContent = String(totalPhones);
+    }
+
     updateProgress(visitedCount, totalDiscovered);
   }
 });
@@ -311,20 +369,50 @@ startBtn.addEventListener('click', () => {
   });
 });
 
-// Export collected emails to CSV
+// Export collected data to CSV
 if (exportCsvBtn) {
   exportCsvBtn.addEventListener('click', () => {
-    if (liveEmails.size === 0) {
-      alert('No emails collected yet.');
+    if (liveEmails.size === 0 && livePhones.size === 0) {
+      alert('No data collected yet.');
       return;
     }
-    const rows = ['email', ...Array.from(liveEmails)];
+
+    const rows = ['Email,Phone,Source URL'];
+
+    // Create rows for each page with its data
+    for (const [url, details] of livePageDetails) {
+      const emails = details.emails || [];
+      const phones = details.phones || [];
+
+      // If page has both emails and phones, create combined rows
+      if (emails.length > 0 && phones.length > 0) {
+        const maxLen = Math.max(emails.length, phones.length);
+        for (let i = 0; i < maxLen; i++) {
+          const email = emails[i] || '';
+          const phone = phones[i] || '';
+          rows.push(`"${email}","${phone}","${url}"`);
+        }
+      }
+      // If page has only emails
+      else if (emails.length > 0) {
+        for (const email of emails) {
+          rows.push(`"${email}","","${url}"`);
+        }
+      }
+      // If page has only phones
+      else if (phones.length > 0) {
+        for (const phone of phones) {
+          rows.push(`,"${phone}","${url}"`);
+        }
+      }
+    }
+
     const csv = rows.join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'emails.csv';
+    a.download = 'contact_data.csv';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

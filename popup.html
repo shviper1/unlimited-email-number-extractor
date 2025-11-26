@@ -11,7 +11,7 @@
       padding: 12px;
       background: #0b1020;
       color: #f5f5f5;
-      width: 420px;
+      width: 480px;
       box-sizing: border-box;
     }
 
@@ -178,6 +178,17 @@
         </label>
       </div>
     </div>
+    
+    <div style="margin-bottom: 8px;">
+      <label style="font-size: 11px; color: #9ca3af; display: block; margin-bottom: 2px;">Skip URL Patterns (one per line)</label>
+      <textarea id="skipPatterns" placeholder="Enter URL patterns to skip (one per line):
+Examples:
+*/admin/*
+*/login*
+*.pdf
+*/private/*
+https://example.com/forbidden/*" style="width: 100%; height: 60px; padding: 4px 6px; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 4px; background: rgba(15, 23, 42, 0.85); color: #f5f5f5; font-size: 10px; font-family: monospace; resize: vertical;"></textarea>
+    </div>
   </div>
 
   <button id="startBtn">
@@ -198,10 +209,19 @@
       <span>Emails</span>
       <span>
         <span class="badge" id="emailCount">0</span>
-        <button id="exportCsvBtn" style="margin-left:6px;background:rgba(31,41,55,0.9);border-radius:999px;border:none;color:#e5e7eb;padding:2px 8px;font-size:10px;cursor:pointer;">Export CSV</button>
       </span>
     </div>
     <div class="list" id="emailList"></div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">
+      <span>Phone Numbers</span>
+      <span>
+        <span class="badge" id="phoneCount">0</span>
+      </span>
+    </div>
+    <div class="list" id="phoneList"></div>
   </div>
 
   <div class="section">

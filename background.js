@@ -8,8 +8,9 @@ let isCrawling = false;
 let crawlStartTime = 0;
 let visitedUrls = new Set();
 let collectedEmails = new Set();
+let collectedPhones = new Set();
 let discoveredUrls = new Set(); // all unique URLs discovered during crawl
-let pageDetails = new Map(); // Map<url, {emails: [], links: [], parentUrl: string}>
+let pageDetails = new Map(); // Map<url, {emails: [], phones: [], links: [], parentUrl: string}>
 
 /**
  * Basic email regex (reasonably strict but not perfect) using global + case-insensitive flags.
@@ -17,6 +18,13 @@ let pageDetails = new Map(); // Map<url, {emails: [], links: [], parentUrl: stri
  */
 const EMAIL_REGEX =
     /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+
+/**
+ * Phone number regex - matches various phone number formats
+ * Supports: +1 (123) 456-7890, 123-456-7890, (123) 456-7890, 123.456.7890, 123 456 7890, +1234567890, etc.
+ */
+const PHONE_REGEX =
+    /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}(?:\s*(?:ext|extension|x)\s*\d{1,5})?\b/gi;
 
 /**
  * Extracts emails from a string using EMAIL_REGEX.
@@ -29,25 +37,40 @@ function extractEmailsFromText(text) {
 }
 
 /**
+ * Extracts phone numbers from a string using PHONE_REGEX.
+ */
+function extractPhonesFromText(text) {
+    const matches = text.match(PHONE_REGEX);
+    if (!matches) return [];
+    // Normalize and dedupe at the call site via a Set
+    return matches.map((m) => m.trim());
+}
+
+/**
  * Broadcast crawl progress to any open popup.
  */
-function broadcastProgress({ url, newEmails, linksFound, parentUrl }) {
+async function broadcastProgress({ url, newEmails, newPhones, linksFound, parentUrl }) {
     try {
         const pageDetailsArray = Array.from(pageDetails.entries()).map(([pageUrl, details]) => ({
             url: pageUrl,
+            emails: details.emails,
+            phones: details.phones,
             emailCount: details.emails.length,
+            phoneCount: details.phones.length,
             linkCount: details.links.length,
             parentUrl: details.parentUrl,
             level: details.level || 1
         }));
 
-        chrome.runtime.sendMessage({
+        await chrome.runtime.sendMessage({
             type: 'CRAWL_PROGRESS',
             currentUrl: url,
             visitedCount: visitedUrls.size,
             totalDiscovered: discoveredUrls.size,
             newEmails: Array.from(newEmails || []),
+            newPhones: Array.from(newPhones || []),
             totalEmails: collectedEmails.size,
+            totalPhones: collectedPhones.size,
             linksFound: linksFound || 0,
             parentUrl: parentUrl || null,
             pageDetails: pageDetailsArray
@@ -192,7 +215,8 @@ async function crawl(startUrl, initialLinks = [], options = {}) {
         maxPages = 1000,
         maxTimeMinutes = 10,
         crawlStrategy = 'breadth-first',
-        skipTypes = {}
+        skipTypes = {},
+        skipPatterns = []
     } = options;
     isCrawling = true;
     crawlStartTime = Date.now();
@@ -203,6 +227,32 @@ async function crawl(startUrl, initialLinks = [], options = {}) {
 
     const queue = [];
     const maxDurationMs = maxTimeMinutes * 60 * 1000;
+
+    // Function to check if URL should be skipped based on patterns
+    const shouldSkipUrl = (url) => {
+        if (!skipPatterns.length) return false;
+
+        for (const pattern of skipPatterns) {
+            if (!pattern) continue;
+
+            // Support wildcards: * matches any characters
+            const regexPattern = pattern
+                .replace(/\*/g, '.*')  // Convert * to .*
+                .replace(/\?/g, '.')   // Convert ? to .
+                .replace(/\//g, '\\/'); // Escape forward slashes
+
+            try {
+                const regex = new RegExp(regexPattern, 'i'); // Case insensitive
+                if (regex.test(url)) {
+                    return true;
+                }
+            } catch (e) {
+                // Invalid regex, skip this pattern
+                console.log(`Invalid skip pattern: ${pattern}`);
+            }
+        }
+        return false;
+    };
 
     // Use stack for depth-first, queue for breadth-first
     const useStack = crawlStrategy === 'depth-first';
@@ -223,6 +273,10 @@ async function crawl(startUrl, initialLinks = [], options = {}) {
     const enqueue = (normalizedUrl, depth, parentUrl) => {
         if (!normalizedUrl) return false;
         if (depth > MAX_DEPTH) return false;
+        if (shouldSkipUrl(normalizedUrl)) {
+            console.log(`Skipping URL due to pattern match: ${normalizedUrl}`);
+            return false;
+        }
         container.push({ url: normalizedUrl, depth, parentUrl });
         return true;
     };
@@ -235,6 +289,9 @@ async function crawl(startUrl, initialLinks = [], options = {}) {
     if (!startNormalized) {
         throw new Error('Start URL must be a valid http/https URL within the allowed domain.');
     }
+    if (shouldSkipUrl(startNormalized)) {
+        throw new Error('Start URL matches a skip pattern and cannot be crawled.');
+    }
     discoveredUrls.add(startNormalized);
     enqueue(startNormalized, 0, null);
 
@@ -242,6 +299,10 @@ async function crawl(startUrl, initialLinks = [], options = {}) {
     for (const link of initialLinks) {
         const normalized = normalizeSameDomain(link, startNormalized);
         if (!normalized) continue;
+        if (shouldSkipUrl(normalized)) {
+            console.log(`Skipping initial link due to pattern match: ${normalized}`);
+            continue;
+        }
         if (!discoveredUrls.has(normalized)) {
             discoveredUrls.add(normalized);
             enqueue(normalized, 1, startNormalized);
@@ -278,6 +339,13 @@ async function crawl(startUrl, initialLinks = [], options = {}) {
             perPageEmailSet.add(email);
         }
 
+        const phones = extractPhonesFromText(text);
+        const perPagePhoneSet = new Set();
+        for (const phone of phones) {
+            collectedPhones.add(phone);
+            perPagePhoneSet.add(phone);
+        }
+
         let childLinks = [];
         const childLinkSet = new Set();
 
@@ -299,14 +367,17 @@ async function crawl(startUrl, initialLinks = [], options = {}) {
 
         pageDetails.set(url, {
             emails: Array.from(perPageEmailSet),
+            phones: Array.from(perPagePhoneSet),
             links: childLinks,
+            parentUrl,
             parentUrl,
             level: depth + 1
         });
 
-        broadcastProgress({
+        await broadcastProgress({
             url,
             newEmails: perPageEmailSet,
+            newPhones: perPagePhoneSet,
             linksFound: childLinks.length,
             parentUrl
         });
@@ -316,10 +387,14 @@ async function crawl(startUrl, initialLinks = [], options = {}) {
 
     return {
         emails: Array.from(collectedEmails).sort(),
+        phones: Array.from(collectedPhones).sort(),
         visited: Array.from(visitedUrls).sort(),
         pageDetails: Array.from(pageDetails.entries()).map(([url, details]) => ({
             url,
+            emails: details.emails,
+            phones: details.phones,
             emailCount: details.emails.length,
+            phoneCount: details.phones.length,
             linkCount: details.links.length,
             parentUrl: details.parentUrl,
             level: details.level || 1
@@ -340,7 +415,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             maxPages = 1000,
             maxTimeMinutes = 10,
             crawlStrategy = 'breadth-first',
-            skipTypes = {}
+            skipTypes = {},
+            skipPatterns = []
         } = message;
         if (!startUrl || !/^https?:\/\//i.test(startUrl)) {
             sendResponse({ status: 'error', error: 'Invalid start URL' });
@@ -353,7 +429,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     maxPages,
                     maxTimeMinutes,
                     crawlStrategy,
-                    skipTypes
+                    skipTypes,
+                    skipPatterns
                 });
                 sendResponse({ status: 'done', ...result });
             } catch (e) {

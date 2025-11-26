@@ -7,9 +7,19 @@
   const EMAIL_REGEX =
     /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 
+  const PHONE_REGEX =
+    /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}(?:\s*(?:ext|extension|x)\s*\d{1,5})?\b/gi;
+
   function extractEmailsFromPage() {
     const html = document.documentElement?.innerHTML || '';
     const matches = html.match(EMAIL_REGEX) || [];
+    const unique = Array.from(new Set(matches.map((m) => m.trim())));
+    return unique;
+  }
+
+  function extractPhonesFromPage() {
+    const html = document.documentElement?.innerHTML || '';
+    const matches = html.match(PHONE_REGEX) || [];
     const unique = Array.from(new Set(matches.map((m) => m.trim())));
     return unique;
   }
@@ -76,9 +86,11 @@
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type === 'GET_CURRENT_PAGE_DATA') {
       const emails = extractEmailsFromPage();
+      const phones = extractPhonesFromPage();
       const links = extractLinksFromPage();
       sendResponse({
         emails,
+        phones,
         links,
         url: location.href
       });
