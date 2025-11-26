@@ -1,8 +1,8 @@
 {
     "manifest_version": 3,
-    "name": "Recursive Email Extractor",
+    "name": "Unlimited Email Extractor",
     "version": "1.0.0",
-    "description": "Extracts emails and recursively crawls links.",
+    "description": "Extracts emails from current page and all linked pages within the same domain (unlimited depth).",
     "permissions": [
         "activeTab",
         "scripting",

@@ -18,6 +18,7 @@
     const anchors = Array.from(document.querySelectorAll('a[href]'));
     const urls = new Set();
     const baseUrl = location.href;
+    const baseDomain = location.hostname;
 
     for (const a of anchors) {
       const href = (a.getAttribute('href') || '').trim();
@@ -28,14 +29,23 @@
         href.startsWith('javascript:') ||
         href.startsWith('mailto:') ||
         href.startsWith('tel:') ||
-        href.startsWith('#')
+        href === '#'
       ) {
         continue;
       }
 
+      // Clean up href - remove trailing # if present
+      let cleanedHref = href;
+      if (cleanedHref.endsWith('#')) {
+        cleanedHref = cleanedHref.slice(0, -1);
+      }
+
+      if (!cleanedHref) continue;
+
       let absoluteUrl;
       try {
-        absoluteUrl = new URL(href, baseUrl).toString();
+        // This will convert relative URLs like /USA/California/... to absolute URLs
+        absoluteUrl = new URL(cleanedHref, baseUrl).toString();
       } catch {
         continue;
       }
@@ -44,7 +54,20 @@
         continue;
       }
 
-      urls.add(absoluteUrl);
+      // Remove fragment identifier from absolute URL
+      try {
+        const urlObj = new URL(absoluteUrl);
+        urlObj.hash = '';
+        absoluteUrl = urlObj.toString();
+
+        // Only include links from the same domain
+        if (urlObj.hostname === baseDomain) {
+          urls.add(absoluteUrl);
+        }
+      } catch {
+        // If URL parsing fails, skip
+        continue;
+      }
     }
 
     return Array.from(urls);

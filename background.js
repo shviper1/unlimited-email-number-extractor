@@ -1,7 +1,7 @@
 // background.js - MV3 service worker
 
-const MAX_PAGES = 200;
-const MAX_DURATION_MS = 2 * 60 * 1000; // 2 minutes
+const MAX_PAGES = 1000; // Increased to allow more pages
+const MAX_DURATION_MS = 10 * 60 * 1000; // 10 minutes - increased timeout
 
 // Global state for the current crawl
 let isCrawling = false;
@@ -9,6 +9,7 @@ let crawlStartTime = 0;
 let visitedUrls = new Set();
 let collectedEmails = new Set();
 let discoveredUrls = new Set(); // all unique URLs discovered during crawl
+let pageDetails = new Map(); // Map<url, {emails: [], links: [], parentUrl: string}>
 
 /**
  * Basic email regex (reasonably strict but not perfect) using global + case-insensitive flags.
@@ -30,18 +31,42 @@ function extractEmailsFromText(text) {
 /**
  * Broadcast crawl progress to any open popup.
  */
-function broadcastProgress({ url, newEmails }) {
+function broadcastProgress({ url, newEmails, linksFound, parentUrl }) {
     try {
+        const pageDetailsArray = Array.from(pageDetails.entries()).map(([pageUrl, details]) => ({
+            url: pageUrl,
+            emailCount: details.emails.length,
+            linkCount: details.links.length,
+            parentUrl: details.parentUrl,
+            level: details.level || 1
+        }));
+
         chrome.runtime.sendMessage({
             type: 'CRAWL_PROGRESS',
             currentUrl: url,
             visitedCount: visitedUrls.size,
             totalDiscovered: discoveredUrls.size,
             newEmails: Array.from(newEmails || []),
-            totalEmails: collectedEmails.size
+            totalEmails: collectedEmails.size,
+            linksFound: linksFound || 0,
+            parentUrl: parentUrl || null,
+            pageDetails: pageDetailsArray
         });
     } catch (_e) {
         // Ignore messaging errors (e.g. popup closed)
+    }
+}
+
+/**
+ * Check if two URLs are from the same domain
+ */
+function isSameDomain(url1, url2) {
+    try {
+        const domain1 = new URL(url1).hostname;
+        const domain2 = new URL(url2).hostname;
+        return domain1 === domain2;
+    } catch {
+        return false;
     }
 }
 
@@ -50,41 +75,69 @@ function broadcastProgress({ url, newEmails }) {
  * This works in the service worker (no DOMParser/DOM available).
  * Filters out javascript:, mailto:, tel:, and # anchors, but otherwise
  * keeps all HTTP/HTTPS URLs (even if they look like downloads).
+ * Only returns links from the same domain as baseUrl.
  */
 function extractLinksFromHtml(html, baseUrl) {
     const urls = [];
-    const hrefRegex = /<a\b[^>]*href\s*=\s*("([^"]+)"|'([^']+)'|([^'">\s]+))/gi;
-    let match;
+    // Multiple regex patterns to catch different href formats
+    const patterns = [
+        /<a[^>]+href\s*=\s*"([^"]+)"/gi,
+        /<a[^>]+href\s*=\s*'([^']+)'/gi,
+        /<a[^>]+href\s*=\s*([^\s>]+)/gi
+    ];
 
-    while ((match = hrefRegex.exec(html)) !== null) {
-        const raw = match[2] || match[3] || match[4] || '';
-        const trimmed = raw.trim();
-        if (!trimmed) continue;
+    const foundHrefs = new Set();
 
-        // Ignore unwanted schemes and fragments
-        if (
-            trimmed.startsWith('javascript:') ||
-            trimmed.startsWith('mailto:') ||
-            trimmed.startsWith('tel:') ||
-            trimmed.startsWith('#')
-        ) {
-            continue;
+    for (const pattern of patterns) {
+        let match;
+        pattern.lastIndex = 0; // Reset regex state
+        while ((match = pattern.exec(html)) !== null) {
+            const raw = match[1] || '';
+            const trimmed = raw.trim();
+            if (!trimmed || foundHrefs.has(trimmed)) continue;
+            foundHrefs.add(trimmed);
+
+            // Ignore unwanted schemes and fragments
+            if (
+                trimmed.startsWith('javascript:') ||
+                trimmed.startsWith('mailto:') ||
+                trimmed.startsWith('tel:') ||
+                trimmed === '#'
+            ) {
+                continue;
+            }
+
+            // Remove fragment identifier from the end if it's just #
+            let cleanedUrl = trimmed;
+            if (cleanedUrl.endsWith('#')) {
+                cleanedUrl = cleanedUrl.slice(0, -1);
+            }
+
+            if (!cleanedUrl) continue;
+
+            // Resolve relative URLs against base (handles /path, ./path, ../path, etc.)
+            let absoluteUrl;
+            try {
+                absoluteUrl = new URL(cleanedUrl, baseUrl).toString();
+            } catch {
+                continue;
+            }
+
+            // Only accept http/https
+            if (!absoluteUrl.startsWith('http://') && !absoluteUrl.startsWith('https://')) {
+                continue;
+            }
+
+            // Remove fragment from absolute URL
+            const urlObj = new URL(absoluteUrl);
+            urlObj.hash = '';
+            absoluteUrl = urlObj.toString();
+
+            // Only include links from the same domain
+            if (isSameDomain(absoluteUrl, baseUrl)) {
+                urls.push(absoluteUrl);
+            }
         }
-
-        // Resolve relative URLs against base
-        let absoluteUrl;
-        try {
-            absoluteUrl = new URL(trimmed, baseUrl).toString();
-        } catch {
-            continue;
-        }
-
-        // Only accept http/https
-        if (!absoluteUrl.startsWith('http://') && !absoluteUrl.startsWith('https://')) {
-            continue;
-        }
-
-        urls.push(absoluteUrl);
     }
 
     return urls;
@@ -99,7 +152,10 @@ async function fetchPage(url) {
     try {
         const res = await fetch(url, {
             redirect: 'follow',
-            signal: controller.signal
+            signal: controller.signal,
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.114 Safari/537.36'
+            }
         });
         if (!res.ok || !res.headers.get('content-type')?.includes('text/html')) {
             return null;
@@ -115,8 +171,10 @@ async function fetchPage(url) {
     }
 }
 
+const MAX_DEPTH = Infinity; // Use Infinity to keep traversing same-domain links until MAX_PAGES or MAX_DURATION stops us
+
 /**
- * Core crawl loop: BFS using a queue to avoid deep recursion.
+ * Core crawl loop using BFS up to MAX_DEPTH levels deep within the same domain.
  */
 async function crawl(startUrl, initialLinks = []) {
     isCrawling = true;
@@ -124,18 +182,47 @@ async function crawl(startUrl, initialLinks = []) {
     visitedUrls = new Set();
     collectedEmails = new Set();
     discoveredUrls = new Set();
+    pageDetails = new Map();
 
-    const queue = [startUrl];
-    discoveredUrls.add(startUrl);
+    const queue = [];
 
-    // Seed queue with links discovered from the live DOM on the start page
-    // (these may include JS-rendered <a> tags that don't exist in raw HTML).
+    const normalizeSameDomain = (targetUrl, baseUrl = startUrl) => {
+        if (typeof targetUrl !== 'string') return null;
+        try {
+            const normalized = new URL(targetUrl, baseUrl).toString();
+            if (!/^https?:\/\//i.test(normalized)) return null;
+            if (!isSameDomain(normalized, startUrl)) return null;
+            return normalized;
+        } catch {
+            return null;
+        }
+    };
+
+    const enqueue = (normalizedUrl, depth, parentUrl) => {
+        if (!normalizedUrl) return false;
+        if (depth > MAX_DEPTH) return false;
+        queue.push({ url: normalizedUrl, depth, parentUrl });
+        return true;
+    };
+
+    const startNormalized = normalizeSameDomain(startUrl, startUrl);
+    if (!startNormalized) {
+        throw new Error('Start URL must be a valid http/https URL within the allowed domain.');
+    }
+    discoveredUrls.add(startNormalized);
+    enqueue(startNormalized, 0, null);
+
+    // Seed queue with DOM links captured from the active tab
     for (const link of initialLinks) {
-        if (typeof link === 'string' && link.startsWith('http') && !discoveredUrls.has(link)) {
-            discoveredUrls.add(link);
-            queue.push(link);
+        const normalized = normalizeSameDomain(link, startNormalized);
+        if (!normalized) continue;
+        if (!discoveredUrls.has(normalized)) {
+            discoveredUrls.add(normalized);
+            enqueue(normalized, 1, startNormalized);
         }
     }
+
+    console.log(`Starting crawl with queue size: ${queue.length}`);
 
     while (queue.length > 0 && isCrawling) {
         const now = Date.now();
@@ -146,17 +233,18 @@ async function crawl(startUrl, initialLinks = []) {
             break; // page limit
         }
 
-        const url = queue.shift();
-        if (!url || visitedUrls.has(url)) continue;
+        const node = queue.shift();
+        if (!node) continue;
+        const { url, depth, parentUrl } = node;
+        if (visitedUrls.has(url)) {
+            continue;
+        }
 
-        visitedUrls.add(url);
-
-        const result = await fetchPage(url);
+        visitedUrls.add(url); const result = await fetchPage(url);
         if (!result) continue;
 
         const { text } = result;
 
-        // Extract emails from raw HTML text
         const emails = extractEmailsFromText(text);
         const perPageEmailSet = new Set();
         for (const email of emails) {
@@ -164,24 +252,52 @@ async function crawl(startUrl, initialLinks = []) {
             perPageEmailSet.add(email);
         }
 
-        // Extract new links from raw HTML (fully recursive crawl)
-        const links = extractLinksFromHtml(text, url);
-        for (const link of links) {
-            if (!visitedUrls.has(link) && !discoveredUrls.has(link)) {
-                discoveredUrls.add(link);
-                queue.push(link);
+        let childLinks = [];
+        const childLinkSet = new Set();
+
+        const extractedLinks = extractLinksFromHtml(text, url);
+
+        for (const link of extractedLinks) {
+            const normalizedLink = normalizeSameDomain(link, url);
+            if (!normalizedLink) continue;
+            childLinkSet.add(normalizedLink);
+            const wasNew = !discoveredUrls.has(normalizedLink);
+            if (wasNew) {
+                discoveredUrls.add(normalizedLink);
+                if (depth < MAX_DEPTH) {
+                    enqueue(normalizedLink, depth + 1, url);
+                }
             }
         }
+        childLinks = Array.from(childLinkSet);
 
-        // Notify popup about progress for this page
-        broadcastProgress({ url, newEmails: perPageEmailSet });
+        pageDetails.set(url, {
+            emails: Array.from(perPageEmailSet),
+            links: childLinks,
+            parentUrl,
+            level: depth + 1
+        });
+
+        broadcastProgress({
+            url,
+            newEmails: perPageEmailSet,
+            linksFound: childLinks.length,
+            parentUrl
+        });
     }
 
     isCrawling = false;
 
     return {
         emails: Array.from(collectedEmails).sort(),
-        visited: Array.from(visitedUrls).sort()
+        visited: Array.from(visitedUrls).sort(),
+        pageDetails: Array.from(pageDetails.entries()).map(([url, details]) => ({
+            url,
+            emailCount: details.emails.length,
+            linkCount: details.links.length,
+            parentUrl: details.parentUrl,
+            level: details.level || 1
+        }))
     };
 }
 

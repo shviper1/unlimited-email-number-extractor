@@ -14,6 +14,7 @@ const exportCsvBtn = document.getElementById('exportCsvBtn');
 // Local live state for progressive updates
 const liveEmails = new Set();
 const liveVisitedUrls = new Set();
+const livePageDetails = new Map(); // Map<url, {emailCount, linkCount, parentUrl, level}>
 
 function setStatus(text) {
   statusEl.textContent = text;
@@ -55,6 +56,68 @@ function renderList(container, items) {
   }
 }
 
+function renderPageDetails(container, pageDetailsMap) {
+  if (!container) {
+    return;
+  }
+  container.innerHTML = '';
+  if (!pageDetailsMap || pageDetailsMap.size === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'list-item';
+    empty.textContent = '— none —';
+    container.appendChild(empty);
+    return;
+  }
+
+  const sortedPages = Array.from(pageDetailsMap.entries())
+    .sort((a, b) => {
+      // Sort by parentUrl (null first = level 1), then by URL
+      if (a[1].parentUrl === null && b[1].parentUrl !== null) return -1;
+      if (a[1].parentUrl !== null && b[1].parentUrl === null) return 1;
+      return a[0].localeCompare(b[0]);
+    });
+
+  for (const [url, details] of sortedPages) {
+    const div = document.createElement('div');
+    div.style.padding = '4px 0';
+    div.style.borderBottom = '1px solid rgba(148, 163, 184, 0.1)';
+
+    const urlDiv = document.createElement('div');
+    urlDiv.style.fontSize = '10px';
+    urlDiv.style.fontWeight = '500';
+    urlDiv.style.whiteSpace = 'nowrap';
+    urlDiv.style.overflow = 'hidden';
+    urlDiv.style.textOverflow = 'ellipsis';
+
+    // Set color based on level
+    const level = details.level || (details.parentUrl === null ? 1 : 2);
+    if (level === 1) {
+      urlDiv.style.color = '#22c55e'; // Green for L1
+    } else if (level === 2) {
+      urlDiv.style.color = '#60a5fa'; // Blue for L2
+    } else {
+      urlDiv.style.color = '#f59e0b'; // Orange for L3
+    }
+
+    urlDiv.textContent = `[L${level}] ${url}`;
+
+    const statsDiv = document.createElement('div');
+    statsDiv.style.fontSize = '9px';
+    statsDiv.style.color = '#9ca3af';
+    statsDiv.style.marginTop = '2px';
+    statsDiv.textContent = `📧 ${details.emailCount} emails • 🔗 ${details.linkCount} links`;
+
+    // Show parent if exists
+    if (details.parentUrl) {
+      statsDiv.textContent += ` • from: ${details.parentUrl.substring(0, 40)}...`;
+    }
+
+    div.appendChild(urlDiv);
+    div.appendChild(statsDiv);
+    container.appendChild(div);
+  }
+}
+
 async function getCurrentTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab;
@@ -79,8 +142,9 @@ async function startCrawl() {
   // Reset live state and UI
   liveEmails.clear();
   liveVisitedUrls.clear();
+  livePageDetails.clear();
   renderList(emailListEl, []);
-  renderList(urlListEl, []);
+  renderPageDetails(urlListEl, new Map());
   emailCountEl.textContent = '0';
   urlCountEl.textContent = '0';
   updateProgress(0, 0);
@@ -102,7 +166,7 @@ async function startCrawl() {
   renderList(emailListEl, Array.from(liveEmails).sort());
   emailCountEl.textContent = String(liveEmails.size);
 
-  setStatus('Crawling up to 200 pages or 2 minutes…');
+  setStatus('Crawling up to 500 pages or 5 minutes…');
 
   chrome.runtime.sendMessage(
     {
@@ -133,12 +197,23 @@ async function startCrawl() {
         const emailsSet = new Set([...(response.emails || []), ...initialEmails]);
         const emails = Array.from(emailsSet).sort();
         const visited = response.visited || [];
+        const pageDetailsArray = response.pageDetails || [];
+
+        // Update page details map
+        for (const pd of pageDetailsArray) {
+          livePageDetails.set(pd.url, {
+            emailCount: pd.emailCount,
+            linkCount: pd.linkCount,
+            parentUrl: pd.parentUrl,
+            level: pd.level || 1
+          });
+        }
 
         emailCountEl.textContent = String(emails.length);
         urlCountEl.textContent = String(visited.length);
 
         renderList(emailListEl, emails);
-        renderList(urlListEl, visited);
+        renderPageDetails(urlListEl, livePageDetails);
 
         updateProgress(visited.length, visited.length);
 
@@ -156,12 +231,29 @@ async function startCrawl() {
 // Listen for live crawl progress from background
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.type === 'CRAWL_PROGRESS') {
-    const { currentUrl, visitedCount, totalDiscovered, newEmails, totalEmails } = message;
+    const { currentUrl, visitedCount, totalDiscovered, newEmails, totalEmails, linksFound, parentUrl, pageDetails } = message;
 
     if (currentUrl) {
       liveVisitedUrls.add(currentUrl);
       urlCountEl.textContent = String(liveVisitedUrls.size);
-      renderList(urlListEl, Array.from(liveVisitedUrls));
+
+      // Update page details
+      if (pageDetails && Array.isArray(pageDetails)) {
+        for (const pd of pageDetails) {
+          livePageDetails.set(pd.url, {
+            emailCount: pd.emailCount,
+            linkCount: pd.linkCount,
+            parentUrl: pd.parentUrl,
+            level: pd.level || 1
+          });
+        }
+      }
+
+      renderPageDetails(urlListEl, livePageDetails);
+
+      // Update status to show current page being crawled
+      const urlShort = currentUrl.length > 50 ? currentUrl.substring(0, 50) + '...' : currentUrl;
+      setStatus(`Crawling: ${urlShort}`);
     }
 
     if (Array.isArray(newEmails)) {
