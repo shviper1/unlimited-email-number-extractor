@@ -37,17 +37,11 @@ This Chrome extension crawls websites in 3 levels and collects all emails:
 ## How to Use
 
 1. Load the extension in Chrome (chrome://extensions → Developer mode → Load unpacked)
-2. Navigate to any website (e.g., https://privatedelights.ch/)
+2. Navigate to any website
 3. Click the extension icon
 4. Click "Start from this page"
 5. Wait for crawling to complete
 6. Export emails to CSV
-
-## Limits
-
-- Maximum 200 pages per crawl
-- Maximum 2 minutes runtime
-- Only crawls same domain
 
 ## How to Reload Extension
 

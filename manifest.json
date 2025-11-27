@@ -1,8 +1,8 @@
 {
     "manifest_version": 3,
-    "name": "Unlimited Email Extractor",
+    "name": "Unlimited Email and Number Extractor",
     "version": "1.0.0",
-    "description": "Extracts emails from current page and all linked pages within the same domain (unlimited depth).",
+    "description": "Extracts emails and phone numbers from current page and all linked pages within the same domain (unlimited depth).",
     "permissions": [
         "activeTab",
         "scripting",
